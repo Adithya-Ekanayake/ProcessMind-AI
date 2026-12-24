@@ -1,0 +1,36 @@
+
+# Data processing
+pandas
+numpy
+
+# Process mining
+pm4py
+
+# Machine learning
+scikit-learn
+xgboost
+
+# Explainable AI
+shap
+
+# Data visualization
+plotly
+matplotlib
+
+# Dashboard
+streamlit
+
+# Backend API
+fastapi
+uvicorn[standard]
+
+# Database
+sqlalchemy
+psycopg2-binary
+
+# Jupyter notebooks
+jupyter
+ipykernel
+
+# Model persistence
+joblib
