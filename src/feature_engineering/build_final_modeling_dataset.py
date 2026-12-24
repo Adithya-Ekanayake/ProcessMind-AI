@@ -1,51 +1,91 @@
+
 from pathlib import Path
 import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-MODEL_PATH = PROJECT_ROOT / "data" / "processed" / "modeling_dataset.csv"
-CASE_PATH = PROJECT_ROOT / "data" / "processed" / "case_level_dataset.csv"
-
-OUTPUT_PATH = (
-    PROJECT_ROOT
-    / "data"
-    / "processed"
-    / "final_modeling_dataset.csv"
+FEATURE_PATH = (
+    PROJECT_ROOT / "data" / "processed" / "process_features.csv"
 )
 
-print("Loading datasets...")
+TARGET_PATH = (
+    PROJECT_ROOT / "data" / "processed" / "remaining_time_dataset.csv"
+)
 
-df = pd.read_csv(MODEL_PATH)
-cases = pd.read_csv(CASE_PATH)
+CASE_PATH = (
+    PROJECT_ROOT / "data" / "processed" / "case_level_dataset.csv"
+)
 
-print("\n========== FINAL MODELING DATASET ==========")
+OUTPUT_PATH = (
+    PROJECT_ROOT / "data" / "processed" / "final_modeling_dataset.csv"
+)
 
-# Identify cases with more events than the observed prefix
-case_counts = cases[
-    ["case:concept:name", "total_events"]
-].rename(
+print("Loading enhanced features and target datasets...")
+
+features = pd.read_csv(FEATURE_PATH)
+
+targets = pd.read_csv(TARGET_PATH)
+
+cases = pd.read_csv(
+    CASE_PATH,
+    usecols=["case:concept:name", "total_events"]
+)
+
+# --------------------------------------------------
+# 1. Prepare target dataset
+# --------------------------------------------------
+
+targets = targets[
+    [
+        "case_id",
+        "prefix_length",
+        "observed_remaining_time_hours"
+    ]
+]
+
+# --------------------------------------------------
+# 2. Merge enhanced features with target
+# --------------------------------------------------
+
+df = features.merge(
+    targets,
+    on=["case_id", "prefix_length"],
+    how="inner",
+    validate="one_to_one"
+)
+
+# --------------------------------------------------
+# 3. Identify cases with future events
+# --------------------------------------------------
+
+cases = cases.rename(
     columns={"case:concept:name": "case_id"}
 )
 
 df = df.merge(
-    case_counts,
+    cases,
     on="case_id",
     how="left",
     validate="many_to_one"
 )
 
-# Remove prefixes without future events
 df["remaining_events"] = (
     df["total_events"] - df["prefix_length"]
 )
 
+# Exclude prefixes with no future events
 df = df[df["remaining_events"] > 0].copy()
 
-# Remove identifiers and non-feature columns
+# --------------------------------------------------
+# 4. Remove unnecessary columns
+# --------------------------------------------------
+
 excluded_columns = [
     "case_id",
+    "current_activity",
     "total_events",
-    "remaining_events"
+    "remaining_events",
+    "activity_transitions"
 ]
 
 # Remove outcome-related current activity indicators
@@ -61,24 +101,50 @@ df = df.drop(
     errors="ignore"
 )
 
-# Save
-df.to_csv(OUTPUT_PATH, index=False)
+# --------------------------------------------------
+# 5. Validate dataset
+# --------------------------------------------------
 
-print("\n1. Final dataset shape")
+print("\n========== ENHANCED MODELING DATASET ==========")
+
+print("\nDataset shape:")
 print(df.shape)
 
-print("\n2. Missing values")
+print("\nMissing values:")
 print(df.isnull().sum().sum())
 
-print("\n3. Remaining-time target statistics")
-print(
-    df["observed_remaining_time_hours"].describe()
+print("\nDuplicate records:")
+print(df.duplicated().sum())
+
+print("\nTarget statistics:")
+print(df["observed_remaining_time_hours"].describe())
+
+print("\nNew engineered features:")
+
+new_features = [
+    "average_time_per_event_hours",
+    "time_since_previous_activity_hours",
+    "average_time_between_events_hours",
+    "activity_frequency",
+    "unique_activity_ratio"
+]
+
+for column in new_features:
+    print(
+        f"{column}:",
+        "Included" if column in df.columns else "Missing"
+    )
+
+# --------------------------------------------------
+# 6. Save dataset
+# --------------------------------------------------
+
+df.to_csv(
+    OUTPUT_PATH,
+    index=False
 )
 
-print("\n4. Remaining feature columns")
-print(df.columns.tolist())
-
-print("\n5. Dataset saved")
+print("\nFinal modeling dataset saved:")
 print(OUTPUT_PATH)
 
-print("\nFinal dataset preparation completed!")
+print("\nEnhanced dataset preparation completed!")
