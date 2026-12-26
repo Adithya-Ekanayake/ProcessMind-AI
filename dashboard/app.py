@@ -514,6 +514,11 @@ def main() -> None:
             padding: 1rem;
             border-radius: 0.8rem;
         }
+        [data-testid="stMetricLabel"],
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricDelta"] {
+            color: #183a3a;
+        }
         [data-testid="stSidebar"] {
             border-right: 1px solid #e5eeee;
         }
