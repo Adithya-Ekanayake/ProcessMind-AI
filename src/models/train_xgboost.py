@@ -6,20 +6,39 @@ import numpy as np
 import pandas as pd
 
 from xgboost import XGBRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score
+)
+
+# --------------------------------------------------
+# 1. Project paths
+# --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 DATA_PATH = PROJECT_ROOT / "data" / "processed"
 MODEL_PATH = PROJECT_ROOT / "models"
 REPORT_PATH = PROJECT_ROOT / "reports" / "evaluation"
 
 TARGET = "observed_remaining_time_hours"
 
-print("Loading datasets...")
+MODEL_PATH.mkdir(parents=True, exist_ok=True)
+REPORT_PATH.mkdir(parents=True, exist_ok=True)
+
+print("=" * 65)
+print("XGBOOST REMAINING-TIME PREDICTION")
+print("=" * 65)
+
+# --------------------------------------------------
+# 2. Load training and validation datasets
+# --------------------------------------------------
+
+print("\nLoading training and validation datasets...")
 
 train_df = pd.read_csv(DATA_PATH / "train_dataset.csv")
 validation_df = pd.read_csv(DATA_PATH / "validation_dataset.csv")
-test_df = pd.read_csv(DATA_PATH / "test_dataset.csv")
 
 X_train = train_df.drop(columns=[TARGET])
 y_train = train_df[TARGET]
@@ -27,15 +46,14 @@ y_train = train_df[TARGET]
 X_validation = validation_df.drop(columns=[TARGET])
 y_validation = validation_df[TARGET]
 
-X_test = test_df.drop(columns=[TARGET])
-y_test = test_df[TARGET]
-
-print("\n========== XGBOOST TRAINING ==========")
-
-print("Training rows:", len(X_train))
-print("Validation rows:", len(X_validation))
-print("Testing rows:", len(X_test))
+print("\nDataset shapes:")
+print("Training:", X_train.shape)
+print("Validation:", X_validation.shape)
 print("Features:", X_train.shape[1])
+
+# --------------------------------------------------
+# 3. Initialize XGBoost
+# --------------------------------------------------
 
 print("\nInitializing XGBoost model...")
 
@@ -56,7 +74,12 @@ model = XGBRegressor(
     early_stopping_rounds=30
 )
 
-print("\nTraining model using validation data for early stopping...")
+# --------------------------------------------------
+# 4. Train with validation-based early stopping
+# --------------------------------------------------
+
+print("\nTraining XGBoost...")
+print("Using validation data for early stopping...")
 
 model.fit(
     X_train,
@@ -70,50 +93,105 @@ print("\nTraining completed!")
 print("Best iteration:", model.best_iteration)
 print("Best validation MAE:", model.best_score)
 
-print("\nEvaluating on untouched test dataset...")
+# --------------------------------------------------
+# 5. Generate validation predictions
+# --------------------------------------------------
 
-predictions = model.predict(X_test)
+print("\nGenerating validation predictions...")
 
-mae = mean_absolute_error(y_test, predictions)
-rmse = np.sqrt(mean_squared_error(y_test, predictions))
-r2 = r2_score(y_test, predictions)
+validation_predictions = model.predict(X_validation)
 
-print("\n========== FINAL TEST RESULTS ==========")
+# --------------------------------------------------
+# 6. Evaluate validation performance
+# --------------------------------------------------
+
+mae = mean_absolute_error(
+    y_validation,
+    validation_predictions
+)
+
+rmse = np.sqrt(
+    mean_squared_error(
+        y_validation,
+        validation_predictions
+    )
+)
+
+r2 = r2_score(
+    y_validation,
+    validation_predictions
+)
+
+print("\n========== XGBOOST VALIDATION RESULTS ==========")
 
 print(f"MAE:  {mae:.2f} hours ({mae / 24:.2f} days)")
 print(f"RMSE: {rmse:.2f} hours ({rmse / 24:.2f} days)")
 print(f"R2:   {r2:.4f}")
 
-# Feature importance
+# --------------------------------------------------
+# 7. Save trained model
+# --------------------------------------------------
+
+model_file = MODEL_PATH / "xgboost_remaining_time.json"
+
+model.save_model(model_file)
+
+print(f"\nModel saved to: {model_file}")
+
+# --------------------------------------------------
+# 8. Save validation predictions
+# --------------------------------------------------
+
+prediction_df = pd.DataFrame({
+    "actual_remaining_time_hours": y_validation.to_numpy(),
+    "predicted_remaining_time_hours": validation_predictions
+})
+
+prediction_file = (
+    DATA_PATH / "xgboost_validation_predictions.csv"
+)
+
+prediction_df.to_csv(
+    prediction_file,
+    index=False
+)
+
+print(f"Validation predictions saved to: {prediction_file}")
+
+# --------------------------------------------------
+# 9. Save feature importance
+# --------------------------------------------------
+
 importance_df = pd.DataFrame({
     "feature": X_train.columns,
     "importance": model.feature_importances_
-}).sort_values(by="importance", ascending=False)
+}).sort_values(
+    by="importance",
+    ascending=False
+)
+
+importance_file = (
+    REPORT_PATH / "xgboost_feature_importance.csv"
+)
+
+importance_df.to_csv(
+    importance_file,
+    index=False
+)
 
 print("\nTop 10 important features:")
-print(importance_df.head(10).to_string(index=False))
 
-# Save model
-MODEL_PATH.mkdir(parents=True, exist_ok=True)
-REPORT_PATH.mkdir(parents=True, exist_ok=True)
-
-model.save_model(MODEL_PATH / "xgboost_remaining_time.json")
-
-# Save predictions
-prediction_df = pd.DataFrame({
-    "actual_remaining_time_hours": y_test,
-    "predicted_remaining_time_hours": predictions
-})
-
-prediction_df.to_csv(
-    DATA_PATH / "xgboost_predictions.csv",
-    index=False
+print(
+    importance_df.head(10).to_string(index=False)
 )
 
-# Save feature importance
-importance_df.to_csv(
-    REPORT_PATH / "xgboost_feature_importance.csv",
-    index=False
-)
+print(f"\nFeature importance saved to: {importance_file}")
 
-print("\nModel, predictions and feature importance saved successfully!")
+# --------------------------------------------------
+# 10. Completion
+# --------------------------------------------------
+
+print("\n" + "=" * 65)
+print("XGBOOST TRAINING COMPLETED!")
+print("Test dataset has NOT been used.")
+print("=" * 65)

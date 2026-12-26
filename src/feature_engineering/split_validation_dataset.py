@@ -2,45 +2,82 @@
 import pandas as pd
 from pathlib import Path
 
+# --------------------------------------------------
+# 1. Project paths
+# --------------------------------------------------
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data" / "processed"
 
-print("Loading datasets...")
+FINAL_PATH = DATA_DIR / "final_modeling_dataset.csv"
+FEATURE_PATH = DATA_DIR / "process_features.csv"
+TARGET_PATH = DATA_DIR / "remaining_time_dataset.csv"
+CASE_PATH = DATA_DIR / "case_level_dataset.csv"
 
-modeling_df = pd.read_csv(
-    DATA_DIR / "final_modeling_dataset.csv"
-)
+TRAIN_PATH = DATA_DIR / "train_dataset.csv"
+VALIDATION_PATH = DATA_DIR / "validation_dataset.csv"
+TEST_PATH = DATA_DIR / "test_dataset.csv"
+
+print("=" * 65)
+print("CHRONOLOGICAL TRAIN / VALIDATION / TEST SPLIT")
+print("=" * 65)
+
+# --------------------------------------------------
+# 2. Load datasets
+# --------------------------------------------------
+
+print("\nLoading datasets...")
+
+modeling_df = pd.read_csv(FINAL_PATH)
 
 feature_keys = pd.read_csv(
-    DATA_DIR / "process_features.csv",
+    FEATURE_PATH,
     usecols=["case_id", "prefix_length"]
 )
 
-target_keys = pd.read_csv(
-    DATA_DIR / "remaining_time_dataset.csv",
-    usecols=["case_id", "prefix_length"]
+targets = pd.read_csv(
+    TARGET_PATH,
+    usecols=[
+        "case_id",
+        "prefix_length",
+        "observed_remaining_time_hours"
+    ]
 )
 
 case_df = pd.read_csv(
-    DATA_DIR / "case_level_dataset.csv",
+    CASE_PATH,
     usecols=[
         "case:concept:name",
         "start_time",
         "total_events"
     ]
 ).rename(
-    columns={"case:concept:name": "case_id"}
+    columns={
+        "case:concept:name": "case_id"
+    }
 )
 
-# Reconstruct the exact row sequence used to build the
-# final modeling dataset. Preserve the original feature order.
+print("Modeling dataset:", modeling_df.shape)
+print("Feature keys:", feature_keys.shape)
+print("Target records:", targets.shape)
+print("Case records:", case_df.shape)
+
+# --------------------------------------------------
+# 3. Reconstruct exact modeling dataset keys
+# --------------------------------------------------
+
+print("\nReconstructing modeling dataset keys...")
+
 keys = feature_keys.merge(
-    target_keys,
+    targets,
     on=["case_id", "prefix_length"],
     how="inner",
     validate="one_to_one",
     sort=False
 )
+
+if len(keys) != len(feature_keys):
+    raise ValueError("Feature and target keys do not match!")
 
 keys = keys.merge(
     case_df[["case_id", "total_events"]],
@@ -50,25 +87,39 @@ keys = keys.merge(
     sort=False
 )
 
+if keys["total_events"].isna().any():
+    raise ValueError("Missing case event counts!")
+
+# Apply the exact same filters used in final modeling dataset
 keys = keys[
-    keys["total_events"] > keys["prefix_length"]
+    (keys["total_events"] > keys["prefix_length"])
+    & (keys["observed_remaining_time_hours"] > 0)
 ].copy()
 
-# Check row alignment before attaching case IDs
+keys = keys.reset_index(drop=True)
+
+# --------------------------------------------------
+# 4. Verify row alignment
+# --------------------------------------------------
+
+print("\nVerifying row alignment...")
+
 if len(keys) != len(modeling_df):
     raise ValueError(
-        "Reconstructed metadata row count does not match "
-        "the final modeling dataset."
+        f"Row count mismatch: {len(keys)} vs {len(modeling_df)}"
     )
 
-if not keys["prefix_length"].reset_index(drop=True).equals(
+if not keys["prefix_length"].equals(
     modeling_df["prefix_length"].reset_index(drop=True)
 ):
-    raise ValueError(
-        "Prefix ordering mismatch. Do not create the split."
-    )
+    raise ValueError("Prefix ordering mismatch!")
 
-# Attach case IDs using the preserved original row order
+print("Row alignment verified:", len(keys))
+
+# --------------------------------------------------
+# 5. Restore case IDs and start times
+# --------------------------------------------------
+
 df = modeling_df.copy()
 
 df.insert(
@@ -77,7 +128,6 @@ df.insert(
     keys["case_id"].to_numpy()
 )
 
-# Restore case start times
 df = df.merge(
     case_df[["case_id", "start_time"]],
     on="case_id",
@@ -92,18 +142,33 @@ df["start_time"] = pd.to_datetime(
 )
 
 if df["start_time"].isna().any():
-    raise ValueError("Missing case start times detected.")
+    raise ValueError("Missing case start times!")
 
-# Chronological ordering of all unique cases
+# --------------------------------------------------
+# 6. Chronological ordering of unique cases
+# --------------------------------------------------
+
 case_order = (
     df[["case_id", "start_time"]]
     .drop_duplicates()
-    .sort_values(["start_time", "case_id"])
+    .sort_values(
+        ["start_time", "case_id"]
+    )
     .reset_index(drop=True)
 )
 
-# Reconstruct original 80% training period
-original_split_index = int(len(case_order) * 0.80)
+if len(case_order) != 31509:
+    raise ValueError(
+        f"Unexpected unique case count: {len(case_order)}"
+    )
+
+# --------------------------------------------------
+# 7. Reconstruct original 80/20 split
+# --------------------------------------------------
+
+original_split_index = int(
+    len(case_order) * 0.80
+)
 
 original_train_cases = set(
     case_order.iloc[:original_split_index]["case_id"]
@@ -117,11 +182,16 @@ original_train_df = df[
     df["case_id"].isin(original_train_cases)
 ].copy()
 
-# Split original training period chronologically:
-# 80% new training, 20% validation
-training_case_order = case_order[
-    case_order["case_id"].isin(original_train_cases)
-].reset_index(drop=True)
+# --------------------------------------------------
+# 8. Split training period into 80/20
+# --------------------------------------------------
+
+training_case_order = (
+    case_order[
+        case_order["case_id"].isin(original_train_cases)
+    ]
+    .reset_index(drop=True)
+)
 
 validation_split_index = int(
     len(training_case_order) * 0.80
@@ -143,57 +213,107 @@ validation_df = original_train_df[
     original_train_df["case_id"].isin(validation_cases)
 ].copy()
 
-# Preserve test dataset
-test_df = pd.read_csv(
-    DATA_DIR / "test_dataset.csv"
-)
+# --------------------------------------------------
+# 9. Preserve and verify test dataset
+# --------------------------------------------------
 
-# Remove metadata from model inputs
-metadata_columns = ["case_id", "start_time"]
+test_df = pd.read_csv(TEST_PATH)
+
+expected_test_df = df[
+    df["case_id"].isin(original_test_cases)
+].copy()
+
+expected_test_df = expected_test_df.drop(
+    columns=["case_id", "start_time"]
+).reset_index(drop=True)
+
+if len(expected_test_df) != len(test_df):
+    raise ValueError("Existing test row count does not match!")
+
+if list(expected_test_df.columns) != list(test_df.columns):
+    raise ValueError("Test feature columns do not match!")
+
+if not expected_test_df.equals(test_df.reset_index(drop=True)):
+    raise ValueError(
+        "Existing test dataset differs from reconstructed test data!"
+    )
+
+print("Existing test dataset verified and preserved.")
+
+# --------------------------------------------------
+# 10. Remove metadata from training and validation
+# --------------------------------------------------
+
+metadata_columns = [
+    "case_id",
+    "start_time"
+]
 
 new_train_df = new_train_df.drop(
     columns=metadata_columns
-)
+).reset_index(drop=True)
 
 validation_df = validation_df.drop(
     columns=metadata_columns
-)
+).reset_index(drop=True)
 
 # --------------------------------------------------
-# Validation checks
+# 11. Validate all three datasets
 # --------------------------------------------------
 
-assert new_train_cases.isdisjoint(validation_cases)
-assert new_train_cases.isdisjoint(original_test_cases)
-assert validation_cases.isdisjoint(original_test_cases)
+print("\n========== VALIDATION CHECKS ==========")
 
-assert len(new_train_df) + len(validation_df) == len(original_train_df)
+if not new_train_cases.isdisjoint(validation_cases):
+    raise ValueError("Training/validation case overlap!")
 
-assert list(new_train_df.columns) == list(validation_df.columns)
-assert list(new_train_df.columns) == list(test_df.columns)
+if not new_train_cases.isdisjoint(original_test_cases):
+    raise ValueError("Training/test case overlap!")
 
-assert new_train_df.isnull().sum().sum() == 0
-assert validation_df.isnull().sum().sum() == 0
+if not validation_cases.isdisjoint(original_test_cases):
+    raise ValueError("Validation/test case overlap!")
+
+if (
+    len(new_train_df) + len(validation_df)
+    != len(original_train_df)
+):
+    raise ValueError("Training and validation row counts do not match!")
+
+if list(new_train_df.columns) != list(validation_df.columns):
+    raise ValueError("Training/validation columns differ!")
+
+if list(new_train_df.columns) != list(test_df.columns):
+    raise ValueError("Training/test columns differ!")
+
+for name, dataset in [
+    ("Training", new_train_df),
+    ("Validation", validation_df),
+    ("Testing", test_df)
+]:
+    if dataset.isna().any().any():
+        raise ValueError(f"Missing values in {name} dataset!")
+
+    if dataset.duplicated().any():
+        raise ValueError(f"Duplicate rows in {name} dataset!")
 
 # --------------------------------------------------
-# Save datasets
+# 12. Save training and validation datasets
 # --------------------------------------------------
 
 new_train_df.to_csv(
-    DATA_DIR / "train_dataset.csv",
+    TRAIN_PATH,
     index=False
 )
 
 validation_df.to_csv(
-    DATA_DIR / "validation_dataset.csv",
+    VALIDATION_PATH,
     index=False
 )
 
 # --------------------------------------------------
-# Summary
+# 13. Summary
 # --------------------------------------------------
 
-print("\n========== VERIFIED TRAIN / VALIDATION SPLIT ==========")
+print("\n========== FINAL DATASET SPLIT ==========")
 
 print("Total cases:", len(case_order))
 print("Original training cases:", len(original_train_cases))
@@ -202,20 +322,34 @@ print("Original testing cases:", len(original_test_cases))
 print("\nNew training cases:", len(new_train_cases))
 print("Validation cases:", len(validation_cases))
 
-print("\nNew training rows:", len(new_train_df))
+print("\nTraining rows:", len(new_train_df))
 print("Validation rows:", len(validation_df))
+print("Testing rows:", len(test_df))
 
 print("\nTraining shape:", new_train_df.shape)
 print("Validation shape:", validation_df.shape)
-print("Test shape:", test_df.shape)
+print("Testing shape:", test_df.shape)
+
+print("\nPrefix distribution - Training:")
+print(new_train_df["prefix_length"].value_counts().sort_index())
+
+print("\nPrefix distribution - Validation:")
+print(validation_df["prefix_length"].value_counts().sort_index())
+
+print("\nPrefix distribution - Testing:")
+print(test_df["prefix_length"].value_counts().sort_index())
 
 print("\nMissing values:")
-print("Training:", new_train_df.isnull().sum().sum())
-print("Validation:", validation_df.isnull().sum().sum())
+print("Training:", new_train_df.isna().sum().sum())
+print("Validation:", validation_df.isna().sum().sum())
+print("Testing:", test_df.isna().sum().sum())
 
-print("\nCase overlap:", len(
-    new_train_cases.intersection(validation_cases)
-))
+print("\nCase overlap:")
+print(
+    len(new_train_cases.intersection(validation_cases))
+    + len(new_train_cases.intersection(original_test_cases))
+    + len(validation_cases.intersection(original_test_cases))
+)
 
 print("\nTraining date range:")
 print(training_case_order.iloc[:validation_split_index]["start_time"].min())
@@ -225,10 +359,13 @@ print("\nValidation date range:")
 print(training_case_order.iloc[validation_split_index:]["start_time"].min())
 print(training_case_order.iloc[validation_split_index:]["start_time"].max())
 
-print("\nTest date range:")
+print("\nTesting date range:")
 print(case_order.iloc[original_split_index:]["start_time"].min())
 print(case_order.iloc[original_split_index:]["start_time"].max())
 
-print("\nExisting test dataset preserved.")
+print("\nSaved:")
+print(TRAIN_PATH)
+print(VALIDATION_PATH)
+print("\nExisting test dataset was not modified.")
 
-print("\nVerified validation split completed!")
+print("\nChronological three-way split completed successfully!")
